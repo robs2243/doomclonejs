@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Doom-like Raycaster (Single File)</title>
+<style>
+  :root {
+    color-scheme: dark;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0b0f;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+  }
+  #wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: #111318 radial-gradient(1200px 600px at 60% 30%, rgba(60,60,90,0.08), transparent 70%);
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+  #hud {
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    display: flex;
+    justify-content: space-between;
+    padding: 10px 14px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    pointer-events: none;
+  }
+  #hud .pill {
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.08);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.03), 0 2px 8px rgba(0,0,0,0.35);
+    border-radius: 999px;
+    padding: 6px 10px;
+    margin: 2px;
+    color: #eaeaf2;
+    font-size: 14px;
+  }
+  #centerMsg {
+    position: absolute;
+    width: 100%;
+    text-align: center;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #eaeaf2;
+    text-shadow: 0 2px 14px rgba(0,0,0,0.6);
+    font-weight: 800;
+    letter-spacing: 1px;
+    pointer-events: none;
+  }
+  #centerMsg .title {
+    font-size: 42px;
+    margin-bottom: 10px;
+  }
+  #centerMsg .sub {
+    font-size: 16px;
+    opacity: 0.85;
+  }
+  #bottomHelp {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    padding: 10px 14px 14px 14px;
+    text-align: center;
+    color: #cfd1ff;
+    opacity: 0.9;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+    pointer-events: none;
+    font-size: 13px;
+  }
+  #crosshair {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    opacity: 0.75;
+  }
+  #crosshair:before, #crosshair:after {
+    content: "";
+    position: absolute;
+    background: rgba(255,255,255,0.9);
+  }
+  #crosshair:before {
+    left: 7px; top: 0; width: 2px; height: 16px;
+    box-shadow: 0 0 4px rgba(255,255,255,0.6);
+  }
+  #crosshair:after {
+    left: 0; top: 7px; width: 16px; height: 2px;
+    box-shadow: 0 0 4px rgba(255,255,255,0.6);
+  }
+  #status {
+    position: absolute;
+    right: 10px; bottom: 10px;
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #cfd1ff;
+    pointer-events: none;
+    font-size: 12px;
+  }
+  #prompt {
+    position: absolute;
+    left: 50%; bottom: 18%;
+    transform: translateX(-50%);
+    color: #d7d9ff;
+    pointer-events: none;
+    font-size: 14px;
+    opacity: 0.92;
+    text-shadow: 0 2px 12px rgba(0,0,0,0.5);
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="crosshair"></div>
+
+  <div id="hud">
+    <div>
+      <span class="pill">Health: <span id="hp">100</span></span>
+      <span class="pill">Ammo: <span id="ammo">∞</span></span>
+    </div>
+    <div>
+      <span class="pill">Enemies: <span id="enemiesLeft">0</span></span>
+      <span class="pill">Goal: Reach EXIT or eliminate all</span>
+    </div>
+  </div>
+
+  <div id="centerMsg" style="display:none;">
+    <div class="title" id="centerTitle"></div>
+    <div class="sub" id="centerSub"></div>
+  </div>
+
+  <div id="bottomHelp">WASD to move • Mouse to aim • Click/Space to shoot • Shift to sprint • E to interact (EXIT)</div>
+  <div id="status"></div>
+  <div id="prompt">Click to lock cursor</div>
+</div>
+
+<script>
+(function() {
+  // Config
+  const FOV = Math.PI / 3;          // 60 deg
+  const MAX_VIEW_DIST = 20;         // tiles
+  const MOVE_SPEED = 3.0;           // tiles/sec
+  const SPRINT_MULT = 1.6;
+  const ROT_SPEED_KEY = 2.5;        // rad/sec when using arrows
+  const RAY_STEP = 0.01;
+  const WALL_HEIGHT = 1.0;
+  const ENEMY_RADIUS = 0.25;
+  const FIRE_COOLDOWN = 0.22;       // seconds between shots
+  const DAMAGE = 50;                 // per shot
+  const PLAYER_MAX_HP = 100;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const hpEl = document.getElementById('hp');
+  const enemiesLeftEl = document.getElementById('enemiesLeft');
+  const statusEl = document.getElementById('status');
+  const center = document.getElementById('centerMsg');
+  const centerTitle = document.getElementById('centerTitle');
+  const centerSub = document.getElementById('centerSub');
+  const prompt = document.getElementById('prompt');
+
+  // Resize
+  function resize() {
+    canvas.width = canvas.clientWidth;
+    canvas.height = canvas.clientHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Simple map (1 = wall, 0 = floor, 2 = exit)
+  // Short level: start near top-left, exit on far right.
+  const MAP_W = 16;
+  const MAP_H = 12;
+  const map = [
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,1,0,0,0,0,0,0,2,1],
+    [1,0,1,0,1,0,0,1,0,1,1,1,0,0,0,1],
+    [1,0,1,0,1,0,0,1,0,0,0,1,0,1,0,1],
+    [1,0,1,0,0,0,0,1,0,1,0,1,0,1,0,1],
+    [1,0,0,0,1,1,0,0,0,1,0,1,0,1,0,1],
+    [1,1,0,1,1,0,0,0,0,1,0,0,0,1,0,1],
+    [1,0,0,0,1,0,1,1,0,1,1,1,0,1,0,1],
+    [1,0,1,0,0,0,0,1,0,0,0,1,0,0,0,1],
+    [1,0,1,1,1,1,0,1,0,1,0,1,0,1,0,1],
+    [1,0,0,0,0,0,0,1,0,1,0,0,0,1,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+
+  function isWall(x, y) {
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return true;
+    return map[y|0][x|0] === 1;
+  }
+
+  function isExit(x, y) {
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return false;
+    return map[y|0][x|0] === 2;
+  }
+
+  // Player
+  const player = {
+    x: 2.5,
+    y: 2.5,
+    dir: 0.0, // radians
+    hp: PLAYER_MAX_HP,
+    lastShot: -999,
+    alive: true,
+    won: false
+  };
+
+  // Enemies as colored blocks; they move slowly side-to-side (patrol)
+  const enemies = [
+    { x: 5.5, y: 3.5, hp: 100, color: '#ff4d6d', t: 0, patrol: 1 },
+    { x: 10.5, y: 2.5, hp: 100, color: '#ffd166', t: 1.3, patrol: -1 },
+    { x: 7.5, y: 8.5, hp: 100, color: '#06d6a0', t: 0.6, patrol: 1 },
+    { x: 12.5, y: 6.5, hp: 100, color: '#4cc9f0', t: 1.9, patrol: -1 },
+  ];
+
+  // Track pressed keys and pointer lock aiming
+  const keys = {};
+  window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (e.key === ' ') e.preventDefault(); });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+  canvas.addEventListener('click', requestPointerLock);
+  function requestPointerLock() {
+    if (document.pointerLockElement !== canvas) {
+      canvas.requestPointerLock();
+    } else {
+      tryShoot();
+    }
+  }
+
+  document.addEventListener('pointerlockchange', () => {
+    prompt.style.display = (document.pointerLockElement === canvas) ? 'none' : 'block';
+  });
+  document.addEventListener('mousemove', e => {
+    if (document.pointerLockElement === canvas) {
+      // Mouse move to turn
+      player.dir += e.movementX * 0.0025;
+    }
+  });
+
+  // Shooting via mouse or Space
+  window.addEventListener('mousedown', (e) => {
+    if (e.button === 0) tryShoot();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      tryShoot();
+    }
+  });
+
+  function nowSec() {
+    return performance.now() / 1000;
+  }
+
+  function tryShoot() {
+    if (!player.alive || player.won) return;
+    const t = nowSec();
+    if (t - player.lastShot < FIRE_COOLDOWN) return;
+    player.lastShot = t;
+
+    // Hitscan: cast a very thin "ray" in player's dir and damage closest enemy within small angular threshold.
+    const hit = findEnemyInCrosshair();
+    if (hit) {
+      hit.enemy.hp -= DAMAGE;
+    }
+  }
+
+  function findEnemyInCrosshair() {
+    // Find enemy closest to center (within small angle) and not blocked by wall.
+    const maxAngle = FOV * 0.04; // narrow tolerance for hitscan
+    let best = null;
+    for (const enemy of enemies) {
+      if (enemy.hp <= 0) continue;
+      const dx = enemy.x - player.x;
+      const dy = enemy.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      let dAng = normalizeAngle(ang - player.dir);
+      dAng = Math.atan2(Math.sin(dAng), Math.cos(dAng)); // clamp to [-pi,pi]
+      if (Math.abs(dAng) < maxAngle && dist < MAX_VIEW_DIST) {
+        // Check line of sight against walls
+        if (!blockedByWall(player.x, player.y, enemy.x, enemy.y)) {
+          if (!best || dist < best.dist) {
+            best = { enemy, dist };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function normalizeAngle(a) {
+    while (a < 0) a += Math.PI * 2;
+    while (a >= Math.PI * 2) a -= Math.PI * 2;
+    return a;
+  }
+
+  function blockedByWall(x0, y0, x1, y1) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const steps = Math.ceil(Math.hypot(dx, dy) / RAY_STEP);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = x0 + dx * t;
+      const y = y0 + dy * t;
+      if (isWall(x, y)) return true;
+    }
+    return false;
+  }
+
+  // Interact with exit
+  function tryInteract() {
+    if (!player.alive || player.won) return;
+    // Check tile in front for exit
+    const aheadX = player.x + Math.cos(player.dir) * 0.6;
+    const aheadY = player.y + Math.sin(player.dir) * 0.6;
+    if (isExit(aheadX, aheadY)) {
+      player.won = true;
+      showCenter('YOU WIN', 'Great job! Press R to restart.');
+    }
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'e') tryInteract();
+    if (e.key.toLowerCase() === 'r') restart();
+  });
+
+  function restart() {
+    if (document.pointerLockElement !== canvas) {
+      prompt.style.display = 'block';
+    } else {
+      prompt.style.display = 'none';
+    }
+    player.x = 2.5;
+    player.y = 2.5;
+    player.dir = 0;
+    player.hp = PLAYER_MAX_HP;
+    player.alive = true;
+    player.won = false;
+    player.lastShot = -999;
+    enemies.splice(0, enemies.length,
+      { x: 5.5, y: 3.5, hp: 100, color: '#ff4d6d', t: 0, patrol: 1 },
+      { x: 10.5, y: 2.5, hp: 100, color: '#ffd166', t: 1.3, patrol: -1 },
+      { x: 7.5, y: 8.5, hp: 100, color: '#06d6a0', t: 0.6, patrol: 1 },
+      { x: 12.5, y: 6.5, hp: 100, color: '#4cc9f0', t: 1.9, patrol: -1 },
+    );
+    hideCenter();
+  }
+
+  // Simple AI: enemies patrol horizontally a bit; if player close and visible, move toward player; damage on contact
+  function updateEnemies(dt) {
+    const speed = 1.2;
+    for (const e of enemies) {
+      if (e.hp <= 0) continue;
+      e.t += dt * 1.2 * e.patrol;
+
+      const dx = player.x - e.x;
+      const dy = player.y - e.y;
+      const dist = Math.hypot(dx, dy);
+
+      let targetVX = Math.cos(e.t) * 0.5; // base patrol x
+      let targetVY = 0;
+
+      if (dist < 6 && !blockedByWall(e.x, e.y, player.x, player.y)) {
+        targetVX = (dx / dist) * 0.8;
+        targetVY = (dy / dist) * 0.8;
+      }
+
+      const nx = e.x + targetVX * dt * speed;
+      const ny = e.y + targetVY * dt * speed;
+
+      // Collide with walls simply
+      if (!isWall(nx, e.y)) e.x = nx;
+      if (!isWall(e.x, ny)) e.y = ny;
+
+      // Damage player on contact
+      const pd = Math.hypot(player.x - e.x, player.y - e.y);
+      if (pd < ENEMY_RADIUS + 0.35 && player.alive && !player.won) {
+        player.hp -= 35 * dt;
+        if (player.hp <= 0) {
+          player.alive = false;
+          player.hp = 0;
+          showCenter('YOU DIED', 'Press R to try again.');
+        }
+      }
+    }
+  }
+
+  // Movement
+  function movePlayer(dt) {
+    let spd = MOVE_SPEED * (keys['shift'] ? SPRINT_MULT : 1.0);
+    let vx = 0, vy = 0;
+
+    const forward = keys['w'] || keys['arrowup'];
+    const backward = keys['s'] || keys['arrowdown'];
+    const left = keys['a'];
+    const right = keys['d'];
+
+    if (forward) {
+      vx += Math.cos(player.dir) * spd;
+      vy += Math.sin(player.dir) * spd;
+    }
+    if (backward) {
+      vx -= Math.cos(player.dir) * spd;
+      vy -= Math.sin(player.dir) * spd;
+    }
+    if (left) {
+      vx += Math.cos(player.dir - Math.PI/2) * spd;
+      vy += Math.sin(player.dir - Math.PI/2) * spd;
+    }
+    if (right) {
+      vx += Math.cos(player.dir + Math.PI/2) * spd;
+      vy += Math.sin(player.dir + Math.PI/2) * spd;
+    }
+
+    // Keyboard rotation with arrows (left/right)
+    if (keys['arrowleft']) player.dir -= ROT_SPEED_KEY * dt;
+    if (keys['arrowright']) player.dir += ROT_SPEED_KEY * dt;
+
+    const nx = player.x + vx * dt;
+    const ny = player.y + vy * dt;
+
+    if (!isWall(nx, player.y)) player.x = nx;
+    if (!isWall(player.x, ny)) player.y = ny;
+
+    // Win condition: reach an exit tile (interact with E, but if standing exactly on it we also win)
+    if (isExit(player.x, player.y) && !player.won) {
+      player.won = true;
+      showCenter('YOU WIN', 'Great job! Press R to restart.');
+    }
+  }
+
+  // Raycasting walls
+  function castRay(angle) {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+
+    let dist = 0;
+    let hit = false;
+    let hitX = 0, hitY = 0;
+    let wallType = 1;
+
+    while (!hit && dist < MAX_VIEW_DIST) {
+      dist += RAY_STEP;
+      const x = player.x + cos * dist;
+      const y = player.y + sin * dist;
+      if (isWall(x, y)) {
+        hit = true;
+        hitX = x; hitY = y;
+        wallType = 1;
+      }
+    }
+    if (!hit) return { dist: MAX_VIEW_DIST, wallType, hitX, hitY };
+
+    return { dist, wallType, hitX, hitY };
+  }
+
+  // Simple painter: draw vertical slices for walls; floor/ceiling as gradients
+  function render() {
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0,0,W,H);
+
+    // Ceiling
+    const gradTop = ctx.createLinearGradient(0,0,0,H/2);
+    gradTop.addColorStop(0, '#0e1020');
+    gradTop.addColorStop(1, '#1a1d2e');
+    ctx.fillStyle = gradTop;
+    ctx.fillRect(0,0,W,H/2);
+
+    // Floor
+    const gradFloor = ctx.createLinearGradient(0,H/2,0,H);
+    gradFloor.addColorStop(0, '#1b1f2e');
+    gradFloor.addColorStop(1, '#0d0f16');
+    ctx.fillStyle = gradFloor;
+    ctx.fillRect(0,H/2,W,H/2);
+
+    // Walls via raycasting
+    for (let x = 0; x < W; x++) {
+      const cameraX = (2 * x / W - 1);           // -1..1
+      const rayDir = player.dir + Math.atan(cameraX * Math.tan(FOV / 2));
+      const ray = castRay(rayDir);
+
+      const dist = ray.dist * Math.cos(rayDir - player.dir); // fish-eye correction
+      const lineHeight = Math.min(H, (H / (dist)) * (H / (W)) * 1.6 * WALL_HEIGHT * (W / H + 0.3));
+
+      const start = (H / 2) - lineHeight / 2;
+      const end = (H / 2) + lineHeight / 2;
+
+      // Shade by distance
+      const shade = Math.max(0, 1 - (dist / MAX_VIEW_DIST));
+      const base = 180;
+      const r = Math.floor(base * (0.6 + 0.4 * shade));
+      const g = Math.floor(base * (0.55 + 0.35 * shade));
+      const b = Math.floor(base * (0.7 + 0.3 * shade));
+      ctx.strokeStyle = `rgb(${r},${g},${b})`;
+      ctx.beginPath();
+      ctx.moveTo(x, start);
+      ctx.lineTo(x, end);
+      ctx.stroke();
+    }
+
+    // Project enemies as vertical billboards, sorted by distance far->near so they draw on top
+    const projected = [];
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x - player.x;
+      const dy = e.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > MAX_VIEW_DIST) continue;
+
+      const angleTo = Math.atan2(dy, dx);
+      let rel = angleTo - player.dir;
+      rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+      // Only render if roughly in front
+      if (Math.abs(rel) > FOV * 0.7) continue;
+
+      // Simple size by distance
+      const size = Math.min(H, (H / dist) * 40);
+      const screenX = (0.5 + rel / FOV) * canvas.width;
+      const screenY = H/2;
+
+      projected.push({ i, screenX, size, dist });
+    }
+    projected.sort((a,b)=>b.dist - a.dist);
+
+    for (const p of projected) {
+      const e = enemies[p.i];
+      const shade = Math.max(0, 1 - (p.dist / MAX_VIEW_DIST));
+      const col = colorWithShade(e.color, 0.35 + 0.65*shade);
+      const half = p.size / 2;
+      ctx.fillStyle = col;
+      ctx.fillRect(p.screenX - half, canvas.height/2 - p.size*0.9, p.size, p.size);
+      // Small HP indicator
+      const hpW = p.size * Math.max(0, e.hp / 100);
+      ctx.fillStyle = '#ffffffaa';
+      ctx.fillRect(p.screenX - half, canvas.height/2 - p.size*0.95 - 6, hpW, 4);
+    }
+
+    // Exit beacon indicator if in view
+    const exitPos = findExitSpot();
+    if (exitPos) {
+      const dx = exitPos.x - player.x;
+      const dy = exitPos.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      const angleTo = Math.atan2(dy, dx);
+      let rel = Math.atan2(Math.sin(angleTo - player.dir), Math.cos(angleTo - player.dir));
+      if (Math.abs(rel) < FOV*0.7) {
+        const x = (0.5 + rel / FOV) * canvas.width;
+        const y = canvas.height/2 - Math.min(canvas.height, (canvas.height / dist) * 30);
+        ctx.fillStyle = '#8fff8faa';
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, Math.PI*2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function findExitSpot() {
+    for (let y=0; y<MAP_H; y++) {
+      for (let x=0; x<MAP_W; x++) {
+        if (map[y][x] === 2) {
+          return { x: x + 0.5, y: y + 0.5 };
+        }
+      }
+    }
+    return null;
+  }
+
+  function colorWithShade(hex, mul) {
+    const c = hex.replace('#','');
+    const r = parseInt(c.slice(0,2),16);
+    const g = parseInt(c.slice(2,4),16);
+    const b = parseInt(c.slice(4,6),16);
+    const rr = Math.min(255, Math.floor(r*mul));
+    const gg = Math.min(255, Math.floor(g*mul));
+    const bb = Math.min(255, Math.floor(b*mul));
+    return `rgb(${rr},${gg},${bb})`;
+  }
+
+  function showCenter(title, sub) {
+    centerTitle.textContent = title;
+    centerSub.textContent = sub || '';
+    center.style.display = 'block';
+  }
+  function hideCenter() {
+    center.style.display = 'none';
+  }
+
+  // Game loop
+  let last = performance.now();
+  function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000);
+    last = t;
+
+    if (player.alive && !player.won) {
+      movePlayer(dt);
+      updateEnemies(dt);
+
+      // Lose if all enemies defeated? No, lose is hp<=0; Win also if all enemies dead
+      if (enemies.filter(e=>e.hp>0).length === 0 && !player.won) {
+        player.won = true;
+        showCenter('AREA CLEARED', 'Press R to restart or find the EXIT with E.');
+      }
+    }
+
+    // HUD update
+    hpEl.textContent = Math.max(0, player.hp|0);
+    enemiesLeftEl.textContent = enemies.filter(e=>e.hp>0).length;
+
+    render();
+    debugStatus();
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  function debugStatus() {
+    statusEl.textContent =
+      `pos=(${player.x.toFixed(2)}, ${player.y.toFixed(2)})  dir=${(normalizeAngle(player.dir)*(180/Math.PI)).toFixed(1)}°`;
+  }
+
+  // Instructions overlay on start
+  showCenter('DOOM-LIKE', 'WASD to move • Mouse to aim • Click/Space to shoot • E to interact (EXIT) • Shift to sprint • R to restart');
+
+})();
+</script>
+</body>
+</html>
